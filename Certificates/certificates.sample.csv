@@ -1,0 +1,4 @@
+CommonName,AdditionalSANs
+web01.contoso.com,www.contoso.com;web01;10.0.1.50
+app.contoso.com,app;portal.contoso.com
+*.dev.contoso.com,
