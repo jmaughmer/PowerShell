@@ -69,7 +69,17 @@
 
 .PARAMETER PfxPassword
     SecureString password for exported PFX files. Prompted for if omitted
-    when an export will occur.
+    when an export will occur (unless -GeneratePassword is used).
+
+.PARAMETER GeneratePassword
+    Generate a cryptographically random password for each exported PFX
+    instead of prompting for one. Every certificate gets its own unique
+    password, shown in the run summary and included in the pipeline output
+    objects (PfxPassword property) - record them securely, they are not
+    saved anywhere else. Cannot be combined with -PfxPassword.
+
+.PARAMETER PasswordLength
+    Length of generated passwords (12-128). Default: 24.
 
 .PARAMETER IncludeChain
     Include the full certificate chain in the exported PFX.
@@ -126,6 +136,13 @@
 
     Exports an already-installed certificate (newest match in
     LocalMachine\My) with its chain.
+
+.EXAMPLE
+    .\Request-Certificate.ps1 -CsvPath .\certificates.csv -GeneratePassword
+
+    Requests and exports every certificate in the CSV, generating a unique
+    random 24-character password for each PFX. Passwords appear in the run
+    summary and on the output objects.
 #>
 [CmdletBinding(DefaultParameterSetName = 'Single')]
 param(
@@ -158,6 +175,11 @@ param(
     [string]$ExportPath = (Join-Path (Get-Location) 'ExportedCerts'),
 
     [SecureString]$PfxPassword,
+
+    [switch]$GeneratePassword,
+
+    [ValidateRange(12, 128)]
+    [int]$PasswordLength = 24,
 
     [switch]$IncludeChain,
 
@@ -196,6 +218,50 @@ function Write-Status {
         'Fail'    { '[x]', 'Red' }
     }
     Write-Host "$prefix $Message" -ForegroundColor $color
+}
+
+function New-RandomPassword {
+    # Cryptographically random password containing at least one lowercase,
+    # uppercase, digit, and symbol. Visually ambiguous characters (O/0,
+    # I/l/1) are excluded.
+    param([int]$Length = 24)
+
+    $sets = @(
+        'abcdefghijkmnopqrstuvwxyz'
+        'ABCDEFGHJKLMNPQRSTUVWXYZ'
+        '23456789'
+        '!@#$%&*()-_=+?'
+    )
+    $all = -join $sets
+    $rng = [System.Security.Cryptography.RandomNumberGenerator]::Create()
+    $buffer = New-Object byte[] 4
+
+    # Unbiased random index via rejection sampling.
+    $randomIndex = {
+        param([int]$Max)
+        $limit = [uint32]::MaxValue - ([uint32]::MaxValue % [uint32]$Max)
+        do {
+            $rng.GetBytes($buffer)
+            $value = [BitConverter]::ToUInt32($buffer, 0)
+        } while ($value -ge $limit)
+        [int]($value % [uint32]$Max)
+    }
+
+    try {
+        # One guaranteed character from each class, the rest from the full set.
+        $chars = @(foreach ($set in $sets) { $set[(& $randomIndex $set.Length)] })
+        $chars += @(for ($i = $chars.Count; $i -lt $Length; $i++) { $all[(& $randomIndex $all.Length)] })
+
+        # Fisher-Yates shuffle so the guaranteed classes aren't at fixed positions.
+        for ($i = $chars.Count - 1; $i -gt 0; $i--) {
+            $j = & $randomIndex ($i + 1)
+            $chars[$i], $chars[$j] = $chars[$j], $chars[$i]
+        }
+        return -join $chars
+    }
+    finally {
+        $rng.Dispose()
+    }
 }
 
 function Test-IsAdmin {
@@ -478,6 +544,10 @@ if (-not (Test-IsAdmin)) {
     throw 'This script must run in an elevated (Administrator) PowerShell session: machine-store key operations and private key export require it.'
 }
 
+if ($GeneratePassword -and $PfxPassword) {
+    throw 'Use either -PfxPassword or -GeneratePassword, not both.'
+}
+
 # Build the subject DN suffix (appended after CN=) from the identity fields.
 # Commas inside a value are escaped per RFC 4514 so the DN parses correctly.
 $SubjectSuffix = (@(
@@ -563,7 +633,7 @@ if ($Mode -in @('Full', 'Export')) {
     if (-not (Test-Path $ExportPath)) {
         New-Item -ItemType Directory -Path $ExportPath -Force | Out-Null
     }
-    if (-not $PfxPassword) {
+    if (-not $PfxPassword -and -not $GeneratePassword) {
         $PfxPassword = Read-Host -Prompt 'Enter password to protect exported PFX file(s)' -AsSecureString
     }
 }
@@ -577,11 +647,12 @@ $results = @()
 foreach ($target in $targets) {
     Write-Host ''
     Write-Status "=== $($target.CommonName) ==="
-    $thumbprint = $null
-    $status     = $null
-    $requestId  = $null
-    $pfxPath    = $null
-    $message    = ''
+    $thumbprint    = $null
+    $status        = $null
+    $requestId     = $null
+    $pfxPath       = $null
+    $message       = ''
+    $plainPassword = $null
 
     # --- Request phase ---
     if ($Mode -in @('Full', 'Request')) {
@@ -643,8 +714,13 @@ foreach ($target in $targets) {
 
     if ($Mode -in @('Full', 'Export') -and $status -eq 'Issued') {
         try {
+            $exportPassword = $PfxPassword
+            if ($GeneratePassword) {
+                $plainPassword  = New-RandomPassword -Length $PasswordLength
+                $exportPassword = ConvertTo-SecureString -String $plainPassword -AsPlainText -Force
+            }
             $pfxPath = Export-CertificateToPfx -Thumbprint $thumbprint -Cn $target.CommonName `
-                -Folder $ExportPath -Password $PfxPassword -WithChain $IncludeChain.IsPresent `
+                -Folder $ExportPath -Password $exportPassword -WithChain $IncludeChain.IsPresent `
                 -Encryption $PfxEncryption
             $status  = 'Exported'
             $message = $pfxPath
@@ -662,12 +738,13 @@ foreach ($target in $targets) {
     }
 
     $results += [pscustomobject]@{
-        CommonName = $target.CommonName
-        Template   = $target.Template
-        Status     = $status
-        RequestId  = $requestId
-        Thumbprint = $thumbprint
-        Detail     = $message
+        CommonName  = $target.CommonName
+        Template    = $target.Template
+        Status      = $status
+        RequestId   = $requestId
+        Thumbprint  = $thumbprint
+        PfxPassword = $plainPassword
+        Detail      = $message
     }
 }
 
@@ -677,7 +754,14 @@ Save-Tracking -Entries $tracking
 
 Write-Host ''
 Write-Status '=== Summary ==='
-$results | Format-Table CommonName, Template, Status, RequestId, Thumbprint, Detail -AutoSize
+$summaryColumns = @('CommonName', 'Template', 'Status', 'RequestId', 'Thumbprint')
+if ($GeneratePassword) { $summaryColumns += 'PfxPassword' }
+$summaryColumns += 'Detail'
+$results | Format-Table $summaryColumns -AutoSize
+
+if ($GeneratePassword -and @($results | Where-Object { $_.PfxPassword }).Count -gt 0) {
+    Write-Status 'Generated PFX passwords are shown above and on the output objects - store them securely now; they are not saved anywhere else.' Warn
+}
 
 $pendingCount = @($results | Where-Object { $_.Status -eq 'Pending' }).Count
 if ($pendingCount -gt 0) {

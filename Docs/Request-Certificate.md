@@ -12,6 +12,7 @@ The script wraps the built-in `certreq.exe` utility to generate a certificate si
 - **Separate request and export phases** — run just the request, just the export, or both
 - **Approval-required templates** — pending requests are tracked by Request ID in a JSON file and can be retrieved, installed, and exported after the CA manager approves them
 - **Modern PFX encryption** — exports default to AES256-SHA256, with a TripleDES-SHA1 option for legacy consumers
+- **Random password generation** — optionally generate a unique cryptographically random password per exported PFX instead of supplying one
 - **CA auto-detection** — the enterprise CA is discovered from Active Directory automatically, or can be specified explicitly
 
 ## Requirements
@@ -106,7 +107,9 @@ A ready-to-edit sample is included as [certificates.sample.csv](certificates.sam
 | `-KeyLength` | `2048` | RSA key length: 2048, 3072, or 4096 |
 | `-HashAlgorithm` | `SHA256` | SHA256, SHA384, or SHA512 |
 | `-ExportPath` | `.\ExportedCerts` | Output folder for `.pfx`/`.cer` files (created if missing) |
-| `-PfxPassword` | prompted | SecureString password protecting exported PFX files |
+| `-PfxPassword` | prompted | SecureString password protecting exported PFX files (not valid with `-GeneratePassword`) |
+| `-GeneratePassword` | off | Generate a unique cryptographically random password for each exported PFX. Passwords are shown in the run summary and on the output objects (`PfxPassword` property) — they are not saved anywhere else |
+| `-PasswordLength` | `24` | Length of generated passwords (12–128) |
 | `-IncludeChain` | off | Include the full certificate chain in the PFX |
 | `-PfxEncryption` | `AES256_SHA256` | PFX encryption: `AES256_SHA256` or `TripleDES_SHA1` (for legacy systems that cannot import AES-256 PFX files) |
 | `-TrackingFile` | `.\CertRequestTracking.json` | JSON file tracking request IDs and status across runs |
@@ -133,6 +136,10 @@ A ready-to-edit sample is included as [certificates.sample.csv](certificates.sam
 # Non-interactive export password (e.g. from a secret store)
 $pw = ConvertTo-SecureString (Get-Secret -Name PfxExportPw -AsPlainText) -AsPlainText -Force
 .\Request-Certificate.ps1 -CsvPath .\certificates.csv -PfxPassword $pw
+
+# Generate a unique random 32-character password per PFX and capture them
+$results = .\Request-Certificate.ps1 -CsvPath .\certificates.csv -GeneratePassword -PasswordLength 32
+$results | Select-Object CommonName, PfxPassword
 ```
 
 ## The tracking file
@@ -162,6 +169,7 @@ $pw = ConvertTo-SecureString (Get-Secret -Name PfxExportPw -AsPlainText) -AsPlai
 - **"Denied by Policy Module"** usually means the account lacks Enroll permission on the template, or the template is not published on the CA.
 - **CA auto-detection** picks the first enterprise CA published in AD and warns if several are found — pass `-CA` explicitly in multi-CA environments.
 - Private keys are generated **exportable** in the machine store; treat exported PFX files and their password accordingly. Do not commit PFX files to source control.
+- **Generated passwords are displayed in the console** (and appear in PowerShell transcripts, if enabled). Record them in a password manager immediately — the script does not store them.
 
 ## License
 
