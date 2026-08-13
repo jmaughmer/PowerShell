@@ -1,13 +1,16 @@
 <#
 .SYNOPSIS
     Pulls users from a specific OU and exports their identity attributes plus the
-    CA signer name from any X509 entries in altSecurityIdentities to a CSV.
+    CA signer name from X509 entries or SSH public keys from SSH entries in
+    altSecurityIdentities to a CSV.
 
 .DESCRIPTION
     Queries Active Directory for user objects under the supplied OU distinguished
-    name and reports SamAccountName, Surname, GivenName, Title, and the issuing CA
-    for each X509 mapping in altSecurityIdentities. Non-X509 mappings (Kerberos,
-    UPN, etc.) are ignored.
+        name and reports SamAccountName, Surname, GivenName, Title, and one identity
+        value from altSecurityIdentities:
+            - Default mode: issuing CA for each X509 mapping
+            - SSH mode (-SSH): SSH public key for each SSHKey mapping
+        Non-targeted mappings (Kerberos, UPN, etc.) are ignored.
 
     Only the CA signer name is reported, not the full mapping string. The signer is
     taken from the <I> (issuer) portion of the mapping, reduced to its CN value --
@@ -33,11 +36,19 @@
 .PARAMETER OnlyWithX509
     Only include users that actually have at least one X509 mapping.
 
+.PARAMETER SSH
+    Switch to SSH mode. When set, the script reads SSH mappings (SSHKey:...) and
+    exports SSH public keys instead of X509 CA signer names.
+
+.PARAMETER OnlyWithSSH
+    Only include users that actually have at least one SSH mapping.
+
 .PARAMETER ExpandRows
-    Emit one row per X509 mapping rather than joining them into one cell.
+    Emit one row per target mapping rather than joining them into one cell.
 
 .PARAMETER FullIssuerDN
     Report the complete issuer distinguished name instead of just the CN.
+    Applies to X509 mode only.
 
 .PARAMETER Delimiter
     Separator used when joining multiple signer names. Default is ' | '.
@@ -54,6 +65,10 @@
 .EXAMPLE
     .\Get-ADUserAltSecurityIdentities.ps1 -SearchBase 'OU=Staff,DC=contoso,DC=com' `
         -Path C:\Reports\x509.csv -OnlyWithX509 -ExpandRows
+
+.EXAMPLE
+    .\Get-ADUserAltSecurityIdentities.ps1 -SearchBase 'OU=Staff,DC=contoso,DC=com' `
+        -SSH -OnlyWithSSH -ExpandRows -Path C:\Reports\ssh-keys.csv
 #>
 
 [CmdletBinding()]
@@ -68,6 +83,10 @@ param(
     [string]$SearchScope = 'Subtree',
 
     [switch]$OnlyWithX509,
+
+    [switch]$SSH,
+
+    [switch]$OnlyWithSSH,
 
     [switch]$ExpandRows,
 
@@ -84,6 +103,10 @@ Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
 
 Import-Module ActiveDirectory -ErrorAction Stop
+
+if ($SSH -and $FullIssuerDN) {
+    Write-Warning "-FullIssuerDN is only used in X509 mode and will be ignored when -SSH is set."
+}
 
 function Get-X509SignerName {
     <#
@@ -144,41 +167,51 @@ catch {
 Write-Verbose "Querying users under $SearchBase ($SearchScope)..."
 $users = Get-ADUser @adParams
 
+$mappingPrefix = if ($SSH) { 'SSHKey:*' } else { 'X509:*' }
+$valueColumn = if ($SSH) { 'SSHPublicKey' } else { 'CASigner' }
+
 $results = foreach ($user in $users) {
 
-    # altSecurityIdentities is multi-valued; keep only X509 mappings
-    # (X509:<I>...<S>..., X509:<SKI>..., X509:<SHA1-PUKEY>..., X509:<RFC822>..., etc.)
-    $x509 = @()
+    # altSecurityIdentities is multi-valued; keep only mappings for the active mode.
+    $mappings = @()
     if ($user.altSecurityIdentities) {
-        $x509 = @($user.altSecurityIdentities | Where-Object { $_ -like 'X509:*' })
+        $mappings = @($user.altSecurityIdentities | Where-Object { $_ -like $mappingPrefix })
     }
 
-    if ($OnlyWithX509 -and $x509.Count -eq 0) { continue }
+    if (-not $SSH -and $OnlyWithX509 -and $mappings.Count -eq 0) { continue }
+    if ($SSH -and $OnlyWithSSH -and $mappings.Count -eq 0) { continue }
 
-    $signers = @($x509 | ForEach-Object { Get-X509SignerName -Mapping $_ -FullDN:$FullIssuerDN })
+    $identityValues = if ($SSH) {
+        @($mappings | ForEach-Object { ([regex]::Replace($_, '^(?i)SSHKey:\s*', '')).Trim() })
+    }
+    else {
+        @($mappings | ForEach-Object { Get-X509SignerName -Mapping $_ -FullDN:$FullIssuerDN })
+    }
 
-    if ($ExpandRows -and $signers.Count -gt 0) {
-        foreach ($signer in $signers) {
-            [pscustomobject]@{
-                Username    = $user.SamAccountName
-                LastName    = $user.Surname
-                FirstName   = $user.GivenName
-                Title       = $user.Title
-                CASigner    = $signer
-                MappingCount = $x509.Count
+    if ($ExpandRows -and $identityValues.Count -gt 0) {
+        foreach ($identityValue in $identityValues) {
+            $row = [ordered]@{
+                Username  = $user.SamAccountName
+                LastName  = $user.Surname
+                FirstName = $user.GivenName
+                Title     = $user.Title
             }
+            $row[$valueColumn] = $identityValue
+            $row['MappingCount'] = $mappings.Count
+            [pscustomobject]$row
         }
     }
     else {
-        # Collapse repeats so a user with several certs from one CA lists it once.
-        [pscustomobject]@{
-            Username    = $user.SamAccountName
-            LastName    = $user.Surname
-            FirstName   = $user.GivenName
-            Title       = $user.Title
-            CASigner    = (($signers | Select-Object -Unique) -join $Delimiter)
-            MappingCount = $x509.Count
+        # Collapse repeats so repeated values for one user are listed once.
+        $row = [ordered]@{
+            Username  = $user.SamAccountName
+            LastName  = $user.Surname
+            FirstName = $user.GivenName
+            Title     = $user.Title
         }
+        $row[$valueColumn] = (($identityValues | Select-Object -Unique) -join $Delimiter)
+        $row['MappingCount'] = $mappings.Count
+        [pscustomobject]$row
     }
 }
 

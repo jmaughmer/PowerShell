@@ -1,17 +1,18 @@
 # Get-ADUserAltSecurityIdentities.ps1
 
-A PowerShell script that queries Active Directory for user accounts and reports the issuing Certificate Authority (CA) from any X509 certificate mappings stored in `altSecurityIdentities`, exported to CSV.
+A PowerShell script that queries Active Directory for user accounts and exports identity mapping details from `altSecurityIdentities`.
 
-The script is designed for certificate-based authentication audits: it shows you which CA issued the smart-card or certificate mappings for each user, without requiring any PKI tooling beyond the ActiveDirectory module.
+By default, it reports the issuing Certificate Authority (CA) from X509 mappings. With `-SSH`, it reports SSH public keys from `SSHKey:` mappings.
 
 ## Features
 
 - **OU-scoped query** — targets exactly the OU you specify; scope is configurable (Subtree, OneLevel, Base)
-- **X509-only filtering** — non-X509 mappings (Kerberos, UPN, RFC822, etc.) are silently skipped
+- **Selectable identity mode** — X509 mode by default, or SSH mode via `-SSH`
 - **CA signer extraction** — reports the CN of the issuing CA from each `<I>` (issuer) field; use `-FullIssuerDN` for the full DN
+- **SSH public key extraction** — strips the `SSHKey:` prefix and reports the key material
 - **Multi-mapping users** — multiple X509 mappings are joined into one cell by default; use `-ExpandRows` to emit one row per mapping
 - **Duplicate suppression** — when collapsing rows, repeated CA names for the same user are deduplicated
-- **Filter to mapped users** — `-OnlyWithX509` skips users with no X509 mappings
+- **Filter to mapped users** — `-OnlyWithX509` (X509 mode) and `-OnlyWithSSH` (SSH mode)
 - **Auto-created output path** — the output directory is created automatically if it does not exist
 - **Alternate credentials and DC targeting** — optional `-Credential` and `-Server` parameters
 
@@ -30,9 +31,16 @@ The script is designed for certificate-based authentication audits: it shows you
 # Only users with X509 mappings, one row per mapping, full issuer DN
 .\Get-ADUserAltSecurityIdentities.ps1 -SearchBase 'OU=Staff,DC=contoso,DC=com' `
     -Path C:\Reports\x509.csv -OnlyWithX509 -ExpandRows -FullIssuerDN
+
+# SSH mode: export SSH public keys from SSHKey mappings
+.\Get-ADUserAltSecurityIdentities.ps1 -SearchBase 'OU=Staff,DC=contoso,DC=com' `
+    -SSH -OnlyWithSSH -ExpandRows -Path C:\Reports\ssh-keys.csv
 ```
 
-The output CSV contains: `Username`, `LastName`, `FirstName`, `Title`, `CASigner`, `MappingCount`.
+Output columns are mode-dependent:
+
+- X509 mode: `Username`, `LastName`, `FirstName`, `Title`, `CASigner`, `MappingCount`
+- SSH mode: `Username`, `LastName`, `FirstName`, `Title`, `SSHPublicKey`, `MappingCount`
 
 ## Parameters
 
@@ -41,9 +49,11 @@ The output CSV contains: `Username`, `LastName`, `FirstName`, `Title`, `CASigner
 | `-SearchBase` | **(required)** | Distinguished name of the OU to query |
 | `-Path` | `.\ADUsers-AltSecurityIdentities-<timestamp>.csv` | Output CSV path; the parent directory is created if missing |
 | `-SearchScope` | `Subtree` | `Subtree`, `OneLevel`, or `Base` |
+| `-SSH` | off | Switch to SSH mode; extracts `SSHKey:` entries and outputs `SSHPublicKey` |
 | `-OnlyWithX509` | off | Omit users with no X509 mappings from the output |
-| `-ExpandRows` | off | Emit one row per X509 mapping instead of joining them into a single cell |
-| `-FullIssuerDN` | off | Report the complete issuer distinguished name instead of just the CN |
+| `-OnlyWithSSH` | off | Omit users with no SSH mappings from the output (SSH mode) |
+| `-ExpandRows` | off | Emit one row per mapping instead of joining them into a single cell |
+| `-FullIssuerDN` | off | Report the complete issuer distinguished name instead of just the CN (X509 mode only) |
 | `-Delimiter` | ` \| ` | Separator used when joining multiple CA names into one cell |
 | `-Server` | — | Domain controller FQDN or domain name to query |
 | `-Credential` | — | Alternate credentials (`PSCredential`) |
@@ -57,7 +67,13 @@ The output CSV contains: `Username`, `LastName`, `FirstName`, `Title`, `CASigner
 | `FirstName` | Given name |
 | `Title` | Job title |
 | `CASigner` | Issuing CA name(s) from X509 mappings. `(no issuer)` for issuer-less mapping types (`<SKI>`, `<SHA1-PUKEY>`, `<RFC822>`, subject-only). Empty string when the user has no X509 mappings (only possible without `-OnlyWithX509`) |
-| `MappingCount` | Number of X509 entries in `altSecurityIdentities` for that user |
+| `SSHPublicKey` | SSH public key value from `SSHKey:` mappings (SSH mode only). Empty string when the user has no SSH mappings (only possible without `-OnlyWithSSH`) |
+| `MappingCount` | Number of target-mode entries in `altSecurityIdentities` for that user (`X509:` in default mode, `SSHKey:` in `-SSH` mode) |
+
+Notes:
+
+- Only one of `CASigner` or `SSHPublicKey` is present per run, based on mode.
+- In SSH mode, `MappingCount` is the number of `SSHKey:` entries.
 
 ## CA signer extraction logic
 
@@ -96,6 +112,12 @@ Use `-FullIssuerDN` to get the raw issuer DN (e.g. `DC=com,DC=contoso,CN=Contoso
     -SearchBase 'OU=Users,DC=corp,DC=example,DC=com' `
     -OnlyWithX509 -ExpandRows -FullIssuerDN `
     -Path C:\Audit\x509-mappings.csv
+
+# Export SSH keys with one row per key
+.\Get-ADUserAltSecurityIdentities.ps1 `
+    -SearchBase 'OU=Users,DC=corp,DC=example,DC=com' `
+    -SSH -OnlyWithSSH -ExpandRows `
+    -Path C:\Audit\ssh-keys.csv
 ```
 
 ## Notes
