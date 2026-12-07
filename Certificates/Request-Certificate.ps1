@@ -526,14 +526,21 @@ function Export-CertificateToPfx {
 
 function Get-Tracking {
     if (Test-Path $TrackingFile) {
-        return @((Get-Content -Path $TrackingFile -Raw | ConvertFrom-Json))
+        $raw = Get-Content -Path $TrackingFile -Raw
+        if (-not [string]::IsNullOrWhiteSpace($raw)) {
+            $parsed = $raw | ConvertFrom-Json
+            if ($null -ne $parsed) {
+                return , @($parsed)
+            }
+        }
     }
-    return @()
+    return , @()
 }
 
 function Save-Tracking {
-    param([object[]]$Entries)
-    ConvertTo-Json @($Entries) -Depth 4 | Set-Content -Path $TrackingFile -Encoding UTF8
+    param([object[]]$Entries = @())
+    if ($null -eq $Entries) { $Entries = @() }
+    ConvertTo-Json -InputObject @($Entries) -Depth 4 | Set-Content -Path $TrackingFile -Encoding UTF8
 }
 
 #endregion -------------------------------------------------------------------
