@@ -298,6 +298,19 @@ function ConvertTo-SanEntry {
     return "dns=$v"
 }
 
+function Format-RdnValue {
+    # Escapes the RFC 4514 special characters so a distinguished name parses
+    # correctly regardless of the punctuation in a subject value: \ " + , ; < >
+    # and leading/trailing spaces, plus a leading '='.
+    param([Parameter(Mandatory)][string]$Value)
+    $v = $Value -replace '\\', '\\\'
+    $v = $v -replace '(["+,;<>])', '\$1'
+    if ($v.StartsWith(' ')) { $v = '\ ' + $v.Substring(1) }
+    if ($v.EndsWith(' '))   { $v = $v.Substring(0, $v.Length - 1) + '\ ' }
+    if ($v.StartsWith('=')) { $v = '\=' + $v.Substring(1) }
+    return $v
+}
+
 function New-RequestInf {
     param(
         [Parameter(Mandatory)][string]$Cn,
@@ -309,7 +322,7 @@ function New-RequestInf {
         [string]$Suffix
     )
 
-    $subject = "CN=$Cn"
+    $subject = "CN=$(Format-RdnValue $Cn)"
     if ($Suffix) { $subject += ",$Suffix" }
     if (-not $Friendly) { $Friendly = $Cn }
 
@@ -387,7 +400,9 @@ function Invoke-CertificateRequest {
         $inf = New-RequestInf -Cn $Target.CommonName -SanEntries $sans `
             -TemplateName $Target.Template -Friendly $Target.FriendlyName `
             -Bits $KeyLength -Hash $HashAlgorithm -Suffix $SubjectSuffix
-        Set-Content -Path $infPath -Value $inf -Encoding ASCII
+        # UTF-16LE (Unicode): certreq reads INF files with a BOM correctly, and
+        # unlike ASCII it preserves non-ASCII FriendlyName / email SAN values.
+        Set-Content -Path $infPath -Value $inf -Encoding Unicode
 
         Write-Status "Generating CSR for $($Target.CommonName) (SANs: $($sans -join ', '))"
         $out = certreq -f -q -new $infPath $reqPath 2>&1 | Out-String
@@ -556,12 +571,13 @@ if ($GeneratePassword -and $PfxPassword) {
 }
 
 # Build the subject DN suffix (appended after CN=) from the identity fields.
-# Commas inside a value are escaped per RFC 4514 so the DN parses correctly.
+# Values are escaped per RFC 4514 (see Format-RdnValue) so the DN parses
+# correctly regardless of the punctuation a Forest puts in those fields.
 $SubjectSuffix = (@(
-    if ($Department)   { "OU=$($Department -replace ',', '\,')" }
-    if ($Organization) { "O=$($Organization -replace ',', '\,')" }
-    if ($City)         { "L=$($City -replace ',', '\,')" }
-    if ($State)        { "S=$($State -replace ',', '\,')" }
+    if ($Department)   { "OU=$(Format-RdnValue $Department)" }
+    if ($Organization) { "O=$(Format-RdnValue $Organization)" }
+    if ($City)         { "L=$(Format-RdnValue $City)" }
+    if ($State)        { "S=$(Format-RdnValue $State)" }
     if ($Country)      { "C=$($Country.ToUpper())" }
 ) -join ',')
 

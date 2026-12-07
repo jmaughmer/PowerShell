@@ -155,11 +155,21 @@ param(
     [string]$Server
 )
 
+Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
 
 #region Helper functions -----------------------------------------------------
 
 $results = New-Object System.Collections.Generic.List[object]
+
+function Get-UserPropertyValue {
+    # Strict-mode-safe access to a possibly-absent AD attribute: Get-ADUser and
+    # Get-ADObject omit NoteProperties whose attribute has no value, and under
+    # Set-StrictMode a missing property reference is fatal.
+    param($User, [Parameter(Mandatory)][string]$Name)
+    if ($User.PSObject.Properties.Name -contains $Name) { return $User.$Name }
+    return $null
+}
 
 function Add-Result {
     param(
@@ -171,7 +181,7 @@ function Add-Result {
     )
     $results.Add([pscustomobject]@{
         SamAccountName    = $User.SamAccountName
-        DisplayName       = $User.displayName
+        DisplayName       = Get-UserPropertyValue -User $User -Name 'displayName'
         UserPrincipalName = $User.UserPrincipalName
         DistinguishedName = $User.DistinguishedName
         Status            = $Status
@@ -253,8 +263,11 @@ function Get-DerivedSipAddress {
         switch ($src) {
             'MsRtcSip' {
                 if ($script:RtcAttributeInSchema) {
-                    $rtc = $User.'msRTCSIP-PrimaryUserAddress'
-                    if ($rtc -and $rtc -match '^sip:(.+)$') {
+                    $rtc = Get-UserPropertyValue -User $User -Name 'msRTCSIP-PrimaryUserAddress'
+                    # Forests vary: Enable/Set-CsUser may store the address bare
+                    # (jdoe@contoso.com) rather than SIP-prefixed. Accept both; the
+                    # downstream address validation catches anything malformed.
+                    if ($rtc -and $rtc -match '^(?:sip:)?(.+)$') {
                         $address = $Matches[1]
                         $source  = 'msRTCSIP-PrimaryUserAddress'
                     }
@@ -262,15 +275,17 @@ function Get-DerivedSipAddress {
             }
             'PrimarySmtp' {
                 # Primary SMTP address = the case-sensitive uppercase 'SMTP:' entry.
-                $primary = @($User.proxyAddresses) | Where-Object { $_ -clike 'SMTP:*' } | Select-Object -First 1
+                $primary = @(Get-UserPropertyValue -User $User -Name 'proxyAddresses') |
+                    Where-Object { $_ -clike 'SMTP:*' } | Select-Object -First 1
                 if ($primary) {
                     $address = $primary.Substring(5)
                     $source  = 'primary SMTP address'
                 }
             }
             'Mail' {
-                if ($User.mail) {
-                    $address = $User.mail
+                $mail = Get-UserPropertyValue -User $User -Name 'mail'
+                if ($mail) {
+                    $address = $mail
                     $source  = 'mail attribute'
                 }
             }
@@ -465,14 +480,15 @@ foreach ($user in ($candidates.Values | Sort-Object DistinguishedName)) {
     }
 
     # Defensive re-check of the Skype-enablement gate applied in the LDAP filter.
-    if ($user.'msRTCSIP-UserEnabled' -ne $true) {
+    if ((Get-UserPropertyValue -User $user -Name 'msRTCSIP-UserEnabled') -ne $true) {
         Add-Result -User $user -Status 'SkippedNotSfbEnabled' `
             -Detail 'msRTCSIP-UserEnabled is not TRUE on the retrieved object.'
         continue
     }
 
     # Defensive re-check (catches unusual prefix casing the LDAP filter may miss).
-    $existingSipEntry = @($user.proxyAddresses) | Where-Object { $_ -match '^sip:' } | Select-Object -First 1
+    $existingSipEntry = @(Get-UserPropertyValue -User $user -Name 'proxyAddresses') |
+        Where-Object { $_ -match '^sip:' } | Select-Object -First 1
     if ($existingSipEntry) {
         Add-Result -User $user -Status 'SkippedAlreadyHasSip' -SipProxyValue $existingSipEntry `
             -Detail 'Account already has a SIP: proxy address.'
@@ -508,9 +524,9 @@ foreach ($user in ($candidates.Values | Sort-Object DistinguishedName)) {
     }
 
     $newValue = "SIP:$address"
-    $existingSip[$key] = $user.DistinguishedName   # reserve: no in-run duplicates
 
     if ($reportOnly) {
+        $existingSip[$key] = $user.DistinguishedName   # reserve: no in-run duplicates
         Add-Result -User $user -Status 'WouldAdd' -SipProxyValue $newValue `
             -Source $derived.Source -Detail 'Dry run - no change made.'
         $changes++
@@ -518,6 +534,7 @@ foreach ($user in ($candidates.Values | Sort-Object DistinguishedName)) {
     elseif ($PSCmdlet.ShouldProcess($user.DistinguishedName, "Add proxy address '$newValue'")) {
         try {
             Set-ADUser -Identity $user.DistinguishedName -Add @{ proxyAddresses = $newValue } -Server $Server
+            $existingSip[$key] = $user.DistinguishedName   # reserve only on success
             Add-Result -User $user -Status 'Added' -SipProxyValue $newValue `
                 -Source $derived.Source -Detail "Written to $Server."
             $changes++

@@ -1,3 +1,6 @@
+#Requires -Version 5.1
+#Requires -Modules ActiveDirectory
+
 <#
 .SYNOPSIS
     Pulls users from a specific OU and exports their identity attributes plus the
@@ -165,12 +168,12 @@ catch {
 }
 
 Write-Verbose "Querying users under $SearchBase ($SearchScope)..."
-$users = Get-ADUser @adParams
+$users = @(Get-ADUser @adParams)
 
 $mappingPrefix = if ($SSH) { 'SSHKey:*' } else { 'X509:*' }
 $valueColumn = if ($SSH) { 'SSHPublicKey' } else { 'CASigner' }
 
-$results = foreach ($user in $users) {
+$results = @(foreach ($user in $users) {
 
     # altSecurityIdentities is multi-valued; keep only mappings for the active mode.
     $mappings = @()
@@ -213,9 +216,7 @@ $results = foreach ($user in $users) {
         $row['MappingCount'] = $mappings.Count
         [pscustomobject]$row
     }
-}
-
-$results = @($results)
+})
 
 if ($results.Count -eq 0) {
     Write-Warning "No matching users found under '$SearchBase'."
