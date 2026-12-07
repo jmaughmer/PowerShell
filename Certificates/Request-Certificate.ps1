@@ -303,7 +303,9 @@ function Format-RdnValue {
     # correctly regardless of the punctuation in a subject value: \ " + , ; < >
     # and leading/trailing spaces, plus a leading '='.
     param([Parameter(Mandatory)][string]$Value)
-    $v = $Value -replace '\\', '\\\'
+    # NOTE: backslashes are literal in .NET replacement strings (only '$' is
+    # special), so the replacement below really emits two backslashes per match.
+    $v = $Value -replace '\\', '\\'
     $v = $v -replace '(["+,;<>])', '\$1'
     if ($v.StartsWith(' ')) { $v = '\ ' + $v.Substring(1) }
     if ($v.EndsWith(' '))   { $v = $v.Substring(0, $v.Length - 1) + '\ ' }

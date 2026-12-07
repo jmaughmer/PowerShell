@@ -16,8 +16,11 @@ function Get-ScriptFunctionDefinition {
         [Parameter(Mandatory)][string]$Path
     )
 
-    $resolved = @(Resolve-Path -LiteralPath $Path -ErrorAction Stop).Path
-    if (-not $resolved) { throw "Script not found: '$Path'." }
+    $resolved = @(
+        Resolve-Path -LiteralPath $Path -ErrorAction Stop |
+            ForEach-Object { $_.ProviderPath }
+    )
+    if (-not $resolved -or -not $resolved[0]) { throw "Script not found: '$Path'." }
 
     $tokens      = $null
     $parseErrors = $null

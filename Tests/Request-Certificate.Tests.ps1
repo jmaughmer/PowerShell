@@ -79,8 +79,9 @@ Describe 'New-RandomPassword' {
     }
 
     It 'excludes visually ambiguous characters (O/0, I/l/1)' {
+        # -cmatch: the allowed lowercase o/i must not satisfy the class.
         $pw = New-RandomPassword -Length 128
-        $pw -match '[O0Il1]' | Should -BeFalse
+        $pw -cmatch '[O0Il1]' | Should -BeFalse
     }
 
     It 'produces different passwords on successive calls' {
@@ -130,8 +131,11 @@ Describe 'Get-Tracking / Save-Tracking round-trip' {
         Remove-Item -LiteralPath $script:TrackingFile -Force -ErrorAction SilentlyContinue
     }
 
-    It 'returns an empty array when no tracking file exists' {
-        @(Get-Tracking).Count | Should -Be 0
+    It 'returns an empty collection when no tracking file exists' {
+        # Get-Tracking emits a single array item (the ,@() idiom), so assign
+        # first and count the array - exactly how the script consumes it.
+        $tracking = Get-Tracking
+        @($tracking).Count | Should -Be 0
     }
 
     It 'unrolls a single-entry JSON file into a one-element array (not nested)' {
@@ -141,14 +145,14 @@ Describe 'Get-Tracking / Save-Tracking round-trip' {
         }
         Save-Tracking -Entries @($entry)
 
-        $loaded = @(Get-Tracking)
-        $loaded.Count | Should -Be 1
+        $tracking = Get-Tracking
+        @($tracking).Count | Should -Be 1
         # The b82a5dd regression: a bare ConvertFrom-Json result used to arrive
-        # wrapped, so $loaded[0] was an array instead of the entry object.
-        $loaded[0] | Should -BeOfType [System.Management.Automation.PSCustomObject]
-        $loaded[0].CommonName | Should -Be 'web01.contoso.com'
-        $loaded[0].Status     | Should -Be 'Pending'
-        $loaded[0].RequestId  | Should -Be 42
+        # wrapped, so $tracking[0] was an array instead of the entry object.
+        $tracking[0] | Should -BeOfType ([System.Management.Automation.PSCustomObject])
+        $tracking[0].CommonName | Should -Be 'web01.contoso.com'
+        $tracking[0].Status     | Should -Be 'Pending'
+        $tracking[0].RequestId  | Should -Be 42
     }
 
     It 'preserves multiple entries in order' {
@@ -158,13 +162,14 @@ Describe 'Get-Tracking / Save-Tracking round-trip' {
         )
         Save-Tracking -Entries $entries
 
-        $loaded = @(Get-Tracking)
-        $loaded.Count | Should -Be 2
-        @($loaded | ForEach-Object { $_.CommonName }) | Should -Be @('a.contoso.com', 'b.contoso.com')
+        $tracking = Get-Tracking
+        @($tracking).Count | Should -Be 2
+        @($tracking | ForEach-Object { $_.CommonName }) | Should -Be @('a.contoso.com', 'b.contoso.com')
     }
 
     It 'treats null input as empty' {
         Save-Tracking -Entries $null
-        @(Get-Tracking).Count | Should -Be 0
+        $tracking = Get-Tracking
+        @($tracking).Count | Should -Be 0
     }
 }

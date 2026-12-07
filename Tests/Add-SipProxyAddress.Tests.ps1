@@ -9,27 +9,30 @@ BeforeAll {
     . "$PSScriptRoot/Helpers.ps1"
     $sipScript = "$PSScriptRoot/../Active Directory/Add-SipProxyAddress.ps1"
     foreach ($sb in (Get-ScriptFunctionDefinition -Path $sipScript)) { . $sb }
-}
 
-# Builds a fake Get-ADUser result object. Only the properties a test supplies
-# are attached, so absent-attribute handling can be exercised directly.
-function New-TestUser {
-    param(
-        [string]$Sam = 'jdoe',
-        [string]$Rtc,
-        [string[]]$ProxyAddresses,
-        [string]$Mail,
-        [string]$Upn
-    )
-    $u = [pscustomobject]@{
-        SamAccountName    = $Sam
-        UserPrincipalName = if ($Upn) { $Upn } else { "$Sam@contoso.com" }
-        DistinguishedName = "CN=$Sam,OU=Users,DC=contoso,DC=com"
+    # Pester 6 runs test files in separate discovery/run phases, so top-level
+    # helpers must be defined inside BeforeAll to be visible in It blocks.
+
+    # Builds a fake Get-ADUser result object. Only the properties a test supplies
+    # are attached, so absent-attribute handling can be exercised directly.
+    function New-TestUser {
+        param(
+            [string]$Sam = 'jdoe',
+            [string]$Rtc,
+            [string[]]$ProxyAddresses,
+            [string]$Mail,
+            [string]$Upn
+        )
+        $u = [pscustomobject]@{
+            SamAccountName    = $Sam
+            UserPrincipalName = if ($Upn) { $Upn } else { "$Sam@contoso.com" }
+            DistinguishedName = "CN=$Sam,OU=Users,DC=contoso,DC=com"
+        }
+        if ($null -ne $Rtc)            { $u | Add-Member -NotePropertyName 'msRTCSIP-PrimaryUserAddress' -NotePropertyValue $Rtc }
+        if ($null -ne $ProxyAddresses) { $u | Add-Member -NotePropertyName 'proxyAddresses' -NotePropertyValue $ProxyAddresses }
+        if ($null -ne $Mail)           { $u | Add-Member -NotePropertyName 'mail' -NotePropertyValue $Mail }
+        return $u
     }
-    if ($null -ne $Rtc)            { $u | Add-Member -NotePropertyName 'msRTCSIP-PrimaryUserAddress' -NotePropertyValue $Rtc }
-    if ($null -ne $ProxyAddresses) { $u | Add-Member -NotePropertyName 'proxyAddresses' -NotePropertyValue $ProxyAddresses }
-    if ($null -ne $Mail)           { $u | Add-Member -NotePropertyName 'mail' -NotePropertyValue $Mail }
-    return $u
 }
 
 Describe 'ConvertTo-LdapWildcard' {
@@ -171,7 +174,14 @@ Describe 'Get-DerivedSipAddress (Auto)' {
     }
 
     It 'returns a null address when no source is populated' {
-        $r = Get-DerivedSipAddress -User (New-TestUser)
+        # New-TestUser always assigns a default UPN, so build a bare object:
+        # no RTC attribute, no proxy addresses, no mail, no UPN.
+        $bare = [pscustomobject]@{
+            SamAccountName    = 'jdoe'
+            UserPrincipalName = $null
+            DistinguishedName = 'CN=jdoe,OU=Users,DC=contoso,DC=com'
+        }
+        $r = Get-DerivedSipAddress -User $bare
         $r.Address | Should -BeNullOrEmpty
         $r.Source  | Should -BeNullOrEmpty
     }
